@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {LiquidityEngine} from '../src/index.js';
+test('pools remain isolated across reservation and restore',()=>{const e=new LiquidityEngine();e.addPool('demo','100');e.addPool('alternate','200');const r=e.reserve({poolId:'demo',amount:'90',ttl:60});assert.deepEqual(e.listPools().map(p=>p.available),['10','200']);const c=LiquidityEngine.restore(e.snapshot());c.settle(r.id);assert.deepEqual(c.listPools().map(p=>p.available),['10','200']);assert.equal(c.capacity('alternate').consumed,'0');});
