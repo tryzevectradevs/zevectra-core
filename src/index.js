@@ -32,6 +32,7 @@ export class LiquidityEngine {
     this.#sweep(this.#now()); const p=this.#pool(id);
     return {poolId:id,capacity:String(p.capacity),locked:String(p.locked),consumed:String(p.consumed),available:String(p.capacity-p.locked-p.consumed)};
   }
+  listPools() { return [...this.#pools.keys()].map(id=>this.capacity(id)); }
   quote({poolId,amount,ttl}) {
     const n=units(amount); if (!Number.isSafeInteger(ttl)||ttl<1||ttl>86400) throw new Error('ttl must be 1..86400 seconds');
     const p=this.capacity(poolId);
