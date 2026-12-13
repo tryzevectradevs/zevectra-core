@@ -14,6 +14,7 @@ export class LiquidityEngine {
   #pools = new Map();
   #reservations = new Map();
   #clock;
+  #requests = new Map();
   constructor({ clock = () => Math.floor(Date.now()/1000) } = {}) { this.#clock = clock; }
   #now() { const n = this.#clock(); if (!Number.isSafeInteger(n) || n < 0) throw new Error('invalid clock'); return n; }
   addPool(id, capacity) {
@@ -36,11 +37,45 @@ export class LiquidityEngine {
     const p=this.capacity(poolId);
     return {poolId,amount:String(n),ttl,available:p.available,fillable:n<=BigInt(p.available),mode:'simulation'};
   }
-  reserve(input) {
+  reserve(input, { idempotencyKey } = {}) {
+    if (idempotencyKey !== undefined) {
+      key(idempotencyKey);
+      const prior = this.#requests.get(idempotencyKey);
+      if (prior) {
+        if (prior.poolId !== input.poolId || prior.amount !== input.amount || prior.ttl !== input.ttl) throw new Error('idempotency key conflict');
+        return this.get(prior.id);
+      }
+    }
     const q=this.quote(input); if (!q.fillable) throw new Error('insufficient capacity');
     const now=this.#now(), amount=units(q.amount), p=this.#pool(q.poolId);
     const r={id:randomUUID(),poolId:q.poolId,amount,createdAt:now,expiresAt:now+q.ttl,status:'reserved'};
-    p.locked+=amount; this.#reservations.set(r.id,r); return this.#view(r);
+    p.locked+=amount; this.#reservations.set(r.id,r);
+    if (idempotencyKey !== undefined) this.#requests.set(idempotencyKey,{id:r.id,poolId:q.poolId,amount:q.amount,ttl:q.ttl});
+    return this.#view(r);
+  }
+  snapshot() {
+    this.#sweep(this.#now());
+    return {version:1,pools:[...this.#pools].map(([id,p])=>({id,capacity:String(p.capacity)})),reservations:[...this.#reservations.values()].map(r=>this.#view(r)),requests:[...this.#requests].map(([key,r])=>({key,...r}))};
+  }
+  static restore(data, options={}) {
+    if (!data || data.version!==1 || !Array.isArray(data.pools) || !Array.isArray(data.reservations) || !Array.isArray(data.requests)) throw new Error('invalid snapshot');
+    const e=new LiquidityEngine(options);
+    for(const p of data.pools)e.addPool(p.id,p.capacity);
+    for(const r of data.reservations) {
+      key(r.id); if(e.#reservations.has(r.id))throw new Error('duplicate reservation');
+      const p=e.#pool(r.poolId), amount=units(r.amount);
+      if(!['reserved','settled','released','expired'].includes(r.status)||!Number.isSafeInteger(r.createdAt)||r.createdAt<0||!Number.isSafeInteger(r.expiresAt)||r.expiresAt-r.createdAt<1||r.expiresAt-r.createdAt>86400)throw new Error('invalid reservation');
+      if(r.status==='reserved')p.locked+=amount;
+      if(r.status==='settled')p.consumed+=amount;
+      if(p.locked+p.consumed>p.capacity)throw new Error('snapshot exceeds capacity');
+      e.#reservations.set(r.id,{id:r.id,poolId:r.poolId,amount,createdAt:r.createdAt,expiresAt:r.expiresAt,status:r.status});
+    }
+    for(const req of data.requests) {
+      key(req.key);const r=e.#reservations.get(req.id);
+      if(!r||e.#requests.has(req.key)||r.poolId!==req.poolId||String(r.amount)!==req.amount||r.expiresAt-r.createdAt!==req.ttl)throw new Error('invalid idempotency record');
+      e.#requests.set(req.key,{id:req.id,poolId:req.poolId,amount:req.amount,ttl:req.ttl});
+    }
+    e.#sweep(e.#now());return e;
   }
   #view(r) { return {...r,amount:String(r.amount),mode:'simulation'}; }
   #get(id) { this.#sweep(this.#now()); const r=this.#reservations.get(key(id)); if (!r) throw new Error('unknown reservation'); return r; }
